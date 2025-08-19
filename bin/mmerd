@@ -1,0 +1,155 @@
+#!/bin/bash
+# mmerd: Auto-generate ERD from SQL files in current directory with intelligent relationship detection
+
+sql_files=(*.sql)
+output_mermaid="database_erd.mermaid"
+output_png="database_erd.png"
+
+# Check if any SQL files exist
+if [ ! -e "${sql_files[0]}" ]; then
+    echo "No SQL files found in current directory"
+    exit 1
+fi
+
+echo "🔍 Found SQL files: ${sql_files[@]}"
+echo "📊 Generating ERD from SQL schema..."
+
+# Temporary files for processing
+temp_tables="/tmp/mmerd_tables_$$"
+temp_relationships="/tmp/mmerd_rels_$$"
+
+# Clean up temp files on exit
+trap "rm -f $temp_tables $temp_relationships" EXIT
+
+# First pass: collect all table definitions
+echo "   Scanning tables..."
+for sql_file in "${sql_files[@]}"; do
+    # Extract table definitions with their source file
+    grep -E "CREATE TABLE( IF NOT EXISTS)? \w+" "$sql_file" | while read -r line; do
+        table_name=$(echo "$line" | sed -n 's/.*CREATE TABLE\( IF NOT EXISTS\)\? \(\w\+\).*/\2/p')
+        if [ -n "$table_name" ]; then
+            echo "${table_name}:${sql_file}" >> "$temp_tables"
+        fi
+    done
+done
+
+# Second pass: generate Mermaid ERD
+{
+    echo "erDiagram"
+    echo ""
+    
+    # Process each unique table
+    sort -u "$temp_tables" 2>/dev/null | while IFS=: read -r table_name sql_file; do
+        echo "    %% Table: $table_name from $sql_file"
+        echo "    $table_name {"
+        
+        # Extract columns for this table
+        awk "/CREATE TABLE( IF NOT EXISTS)? $table_name/,/^\);/" "$sql_file" | \
+            grep -E "^\s+\w+ " | \
+            grep -v "^\s*--" | \
+            grep -v "CONSTRAINT" | \
+            grep -v "FOREIGN KEY" | \
+            grep -v "PRIMARY KEY" | \
+            grep -v "UNIQUE" | \
+            grep -v "CHECK" | \
+            head -10 | \
+            while read -r col_line; do
+                col_name=$(echo "$col_line" | awk '{print $1}')
+                col_type=$(echo "$col_line" | awk '{print $2}' | sed 's/,$//' | sed 's/(.*//')
+                
+                # Check for PRIMARY KEY inline
+                if echo "$col_line" | grep -q "PRIMARY KEY"; then
+                    pk_marker=" PK"
+                else
+                    pk_marker=""
+                fi
+                
+                # Check for REFERENCES inline (foreign key)
+                if echo "$col_line" | grep -q "REFERENCES"; then
+                    fk_marker=" FK"
+                    # Extract the referenced table for relationship
+                    ref_table=$(echo "$col_line" | sed -n 's/.*REFERENCES \(\w\+\).*/\1/p')
+                    if [ -n "$ref_table" ]; then
+                        echo "${table_name}:${ref_table}" >> "$temp_relationships"
+                    fi
+                else
+                    fk_marker=""
+                fi
+                
+                # Simplify SQL types to Mermaid-compatible types
+                case "$col_type" in
+                    SERIAL|BIGSERIAL|INTEGER|INT|BIGINT) col_type="int" ;;
+                    TEXT|VARCHAR|CHARACTER) col_type="string" ;;
+                    BOOLEAN|BOOL) col_type="bool" ;;
+                    TIMESTAMP*|DATE|TIME) col_type="datetime" ;;
+                    NUMERIC|DECIMAL|REAL|DOUBLE) col_type="float" ;;
+                    UUID) col_type="string" ;;
+                    JSONB|JSON) col_type="json" ;;
+                    *) col_type="string" ;;
+                esac
+                
+                echo "        $col_type $col_name$pk_marker$fk_marker"
+            done
+        echo "    }"
+        echo ""
+        
+        # Also check for FOREIGN KEY constraints defined separately
+        awk "/CREATE TABLE( IF NOT EXISTS)? $table_name/,/^\);/" "$sql_file" | \
+            grep -E "FOREIGN KEY.*REFERENCES" | while read -r line; do
+                # Extract referenced table from FOREIGN KEY constraint
+                ref_table=$(echo "$line" | sed -n 's/.*REFERENCES \(\w\+\).*/\1/p')
+                if [ -n "$ref_table" ]; then
+                    echo "${table_name}:${ref_table}" >> "$temp_relationships"
+                fi
+            done
+    done
+    
+    # Process relationships from all files
+    echo "    %% Relationships detected across all SQL files"
+    for sql_file in "${sql_files[@]}"; do
+        # Look for ALTER TABLE ADD FOREIGN KEY statements
+        grep -E "ALTER TABLE \w+ ADD (CONSTRAINT \w+ )?FOREIGN KEY" "$sql_file" | while read -r line; do
+            source_table=$(echo "$line" | sed -n 's/ALTER TABLE \(\w\+\).*/\1/p')
+            ref_table=$(echo "$line" | sed -n 's/.*REFERENCES \(\w\+\).*/\1/p')
+            if [ -n "$source_table" ] && [ -n "$ref_table" ]; then
+                echo "${source_table}:${ref_table}" >> "$temp_relationships"
+            fi
+        done
+    done
+    
+    # Output unique relationships
+    if [ -f "$temp_relationships" ]; then
+        sort -u "$temp_relationships" | while IFS=: read -r source_table ref_table; do
+            # Determine cardinality based on common patterns
+            # If source has _id suffix, likely many-to-one
+            # This is a simplification - could be enhanced with actual constraint analysis
+            echo "    $ref_table ||--o{ $source_table : \"has\""
+        done
+    fi
+    
+} > "$output_mermaid"
+
+echo "✓ Created: $output_mermaid"
+
+# Show summary
+if [ -f "$temp_tables" ]; then
+    table_count=$(sort -u "$temp_tables" | wc -l)
+    echo "   Found $table_count tables"
+fi
+if [ -f "$temp_relationships" ]; then
+    rel_count=$(sort -u "$temp_relationships" | wc -l)
+    echo "   Found $rel_count relationships"
+fi
+
+# Generate high-res PNG and open it
+echo "🎨 Generating high-resolution PNG..."
+mmdc -i "$output_mermaid" -o "$output_png" -s 4 -b white
+
+if [ $? -eq 0 ]; then
+    echo "✓ Created: $output_png"
+    echo "🖼️ Opening diagram..."
+    xdg-open "$output_png" 2>/dev/null || open "$output_png" 2>/dev/null || echo "Please open $output_png manually"
+else
+    echo "✗ Failed to generate PNG"
+    exit 1
+fi

@@ -1,0 +1,24 @@
+#!/bin/bash
+# mmviz: Generate high-resolution PNG from .mermaid file and auto-open it
+
+if [ -z "$1" ]; then
+    echo "Usage: mmviz <file.mermaid>"
+    exit 1
+fi
+
+input_file="$1"
+output_file="${input_file%.mermaid}.png"
+
+# Generate high-resolution PNG (scale 4x for better quality)
+echo "🎨 Generating high-resolution diagram from $input_file..."
+mmdc -i "$input_file" -o "$output_file" -s 4 -b white
+
+if [ $? -eq 0 ]; then
+    echo "✓ Created: $output_file"
+    echo "🖼️ Opening diagram..."
+    # Auto-open the file
+    xdg-open "$output_file" 2>/dev/null || open "$output_file" 2>/dev/null || echo "Please open $output_file manually"
+else
+    echo "✗ Failed to generate diagram"
+    exit 1
+fi

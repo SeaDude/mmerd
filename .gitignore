@@ -1,0 +1,20 @@
+# Generated files
+*.png
+*.svg
+database_erd.mermaid
+database_erd.png
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
